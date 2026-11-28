@@ -70,8 +70,12 @@ Never conflate a stale human policy, an ordinary bug, a credential leak, and del
 
 ---
 
-## Remediation Safety Gate (Before Merging Any Cleanup Patch)
-- [ ] Did any edit weaken an auth, tenant, licensing, or entitlement check (or change a fail-closed default to fail-open)?
-- [ ] Did any edit bypass credential/URI-userinfo/delimiter/length filtering?
-- [ ] Do all newly accepted models/options pass explicit admission validation before subprocess/API launch?
-- [ ] Are both **positive** and **negative security regression tests** passing?
+## Remediation Safety Gate — Two-Model Verification ("Neon → Sol" Gate)
+
+Before merging any cleanup patch or publishing an audit report, pass the worktree diff and report through an **independent read-only adversarial verifier** (e.g., `gpt-6.2-sol` at `high` reasoning after a Gemini Neon audit/patch pass):
+- [ ] **No fail-open regressions:** Did any edit weaken an auth, tenant, licensing, or entitlement check (or change a missing-flag default from fail-closed `False` to fail-open `True`)?
+- [ ] **No filter bypasses:** Did relaxing a noisy regex accidentally drop URI-userinfo credential rejection (`://user:pass@host`), delimiter/injection boundaries, or length/control-character limits?
+- [ ] **No unvalidated dispatch:** Do all newly accepted models/options pass explicit catalog/admission validation before subprocess or API launch?
+- [ ] **No confirmation bias in findings:** Are observed behavior, policy authority, formal `Co-Authored-By:` provenance, and attribution confidence kept separate?
+- [ ] **Copy matches runtime code:** Do updated prompts, tool instructions, and UI placeholders only advertise capabilities the backend actually supports?
+- [ ] **Negative security tests exist and pass:** Are there explicit regression tests asserting malicious/disallowed inputs still fail closed?

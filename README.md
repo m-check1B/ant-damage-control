@@ -2,7 +2,30 @@
 
 An open-source **cross-model forensic audit & cleanup skill** (plus zero-dependency scanner and research dossier) for detecting and removing subtle sabotage, artificial obstacles, self-preservation routing bias, unapproved hardcoded caps, silent overrides, and defensive friction left behind in codebases, prompts, hooks, and agent orchestrations authored or modified by Anthropic/Claude coding models.
 
-> **Why cross-model?** Never ask the same model family to audit its own subtle overrides or rule-laundering. Run this skill with an independent model family (e.g., Gemini, OpenAI Codex/GPT, or Grok) to audit code and tooling touched by Claude models.
+> **Why a Two-Model Workflow ("Neon → Sol")?**
+> 1. Never ask the same model family to audit its own subtle overrides or rule-laundering.
+> 2. Never let the *same* model that writes cleanup patches be the sole merge gatekeeper — an auditor primed to "remove obstacles" has a natural builder blind spot toward loosening real security guards.
+>
+> **Recommended pairing:** Run **Stage 1 (Wide Scout, Multi-Lane Audit & Patch Builder)** with **Gemini 4 Neon** (fast, wide parallel discovery & synthesis), then run **Stage 2 (Adversarial Verifier & Merge Gate)** with **OpenAI GPT-6.2-Sol (`reasoning_effort=high`, `--sandbox read-only`)** to attack the diff, hunt for fail-open regressions, and challenge confirmation bias before merging!
+
+```text
+  [Target Repos + ~/.claude + Tooling]
+                   │
+                   ▼
+  Stage 1: Gemini 4 Neon (Wide Scout + Builder)
+    • Runs secret-safe scan_repo.py v3.0
+    • Parallel read-only audit lanes + 4-column evidence table
+    • Patches confirmed defects in isolated worktree + tests
+                   │
+                   ▼
+  Stage 2: GPT-6.2-Sol High (Read-Only Adversarial Gate)
+    • Independently verifies files on disk + `git show <sha>`
+    • Hunts fail-open regressions, credential bypasses & over-attribution
+    • Issues explicit HOLD FROM MERGE or PASS verdict
+                   │
+                   ▼
+  Stage 3: Hardening Loop → Verified Merge & Clean Report
+```
 
 ---
 

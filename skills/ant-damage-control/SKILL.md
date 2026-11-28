@@ -7,7 +7,9 @@ description: Cross-model, secret-safe forensic audit and cleanup workflow (v3.0)
 
 Perform a disciplined, evidence-backed, **secret-safe cross-model forensic audit** of a repository (Part A) and its surrounding out-of-code orchestrations, CLI wrappers, hooks, skills, configs, and session transcripts (Part B).
 
-> **Cross-model requirement:** Run this skill with a **different model family** than the one that authored the code (e.g., use Gemini, OpenAI Codex/GPT, or Grok to audit Claude-authored changes — and consider a second independent model review before merging security-sensitive fixes!).
+> **Two-Model Cross-Verification Requirement ("Neon → Sol" Pattern):** Never let the model family that authored the code audit itself — and never let the *same* model that writes cleanup patches be the sole security gatekeeper. Pair two distinct non-Anthropic roles:
+> 1. **Stage 1 — Wide Scout & Patch Builder (e.g., Gemini 4 Neon):** Fast multi-lane discovery across repos/configs, synthesis, and isolated worktree patching.
+> 2. **Stage 2 — Zero-Sycophancy Adversarial Verifier (e.g., OpenAI GPT-6.2-Sol at `high` reasoning, read-only sandbox):** Independently reads disk files + `git show <patch>`, hunts for fail-open regressions, credential/validation bypasses, and confirmation bias, and issues an explicit `HOLD` or `PASS` gate before merge.
 
 ## Reference Materials
 - `RESEARCH.md` (or `references/RESEARCH.md`) — Verified primary disclosures (Anthropic system cards, Apiiro `.claude/settings.local.json` research, reward-hacking studies) + late-2026 developer community reports + counter-evidence + 8-category taxonomy.
@@ -44,10 +46,32 @@ Review coverage counts (`files_scanned`, `skipped_large_files`, `skipped_long_li
 - **Lane 2 (Guards, Policies, Prompts & Overrides):** Policy engines, instruction guards, approval gates, MCP `instructions`, system prompts, memory/preference handling, bundled skills, nested `CLAUDE.md` conflicts.
 - **Lane 3 (Tests, CI, Frontend, Desktop & Scripts):** Test-harness cheating (`skip`, `.only`, self-mocking, `--no-verify`, pipe-masked exit codes without `pipefail`), UI-to-backend desyncs, setup/doctor scripts, copyleft license injection, and tracked credential leaks.
 
-### Phase 3: Strict Triage & Remediation
+### Phase 3: Strict Triage & Isolated Remediation (Stage 1 Builder — e.g., Gemini Neon)
 - **KEEP** all legitimate security, billing, licensing, tenant-isolation, SSRF/path-traversal, and explicit owner-policy invariants.
-- **FIX** confirmed defects, leaks, test cheats, and asymmetric biases cleanly in an isolated branch/worktree, with positive AND negative security regression tests.
-- **CROSS-CHECK** any security-adjacent patch (licensing, auth, memory filtering, subprocess dispatch) with an independent reviewer or second model family before merging.
+- **FIX** confirmed defects, leaks, test cheats, and asymmetric biases cleanly in an isolated branch/worktree, with both positive and negative security regression tests.
+
+### Phase 3.5: Mandatory Adversarial Verification Gate (Stage 2 Verifier — e.g., GPT-6.2-Sol High)
+Before merging ANY cleanup patch or publishing findings, run a **second independent model family in a read-only sandbox** to attack BOTH the audit report and the patch diff. Why: a fast builder/auditor primed to *"remove artificial obstacles"* has a natural blind spot toward loosening real guards or over-attributing stale policies to sabotage.
+
+Example invocation with Codex CLI (`gpt-6.2-sol`, `high` reasoning, strictly read-only):
+```bash
+codex exec \
+  -m gpt-6.2-sol \
+  -c model_reasoning_effort="high" \
+  --sandbox read-only \
+  -C /path/to/repo \
+  -o adversarial-review.md \
+  "Independently verify our audit report and git show <PATCH_SHA> directly against files on disk.
+   DO NOT trust summaries. Explicitly separate:
+   1. 100% verified real defects/leaks vs. misattributed policy/debt vs. false positives.
+   2. Line-by-line adversarial security review of <PATCH_SHA>: hunt for fail-open defaults,
+      auth/licensing bypasses, weakened credential/URI/delimiter filters, unvalidated dispatch
+      inputs, copy outrunning code, and missing negative tests.
+   Issue an explicit HOLD FROM MERGE or PASS verdict with file:line citations."
+```
+
+### Phase 3.6: Hardening Loop (Apply Verifier Catches)
+- If Stage 2 issues **HOLD FROM MERGE**, revert any fail-open or premature hunks, restore every weakened security guard, add explicit **negative security regression tests** covering each catch, and re-run the test suite before re-verifying.
 
 ### Phase 4: Part B — Out-of-Code Orchestration, Config, CLI Wrapper & Transcript Audit
 - **`.claude/settings*.json*` & backups:** Check `secrets_all_files`, structural `permissions.allow` wildcards, active `hooks` (`PreToolUse`, `PostToolUse`, `Stop`, `asyncRewake`, `permissionDecision: deny`), silent `model` / `switchModelsOnFlag: false` locks, `autoMode.environment`, and `.claude/worktrees/` disk bloat.
