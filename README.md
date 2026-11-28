@@ -43,19 +43,29 @@ Then invoke the skill from a **non-Anthropic** coding agent:
 
 ---
 
-## Quick Start: Run the Forensic Scanner (v2.0)
+## Quick Start: Run the Forensic Scanner (v3.0 — Secret-Safe)
 
-No external dependencies required (Python 3.9+ stdlib only). v2.0 adds **stale-checkout detection** (`HEAD` vs `origin/<default>`), **JWT (`eyJ...`) & backup-file secret leak scanning**, **dangerous `.claude/settings.local.json` Bash wildcard detection**, **expired cutoff-date detection**, **asymmetric vendor multiplier/timeout checks**, and **`.claude/worktrees/` bloat reporting**:
+No external dependencies required (Python 3.9+ stdlib only). v3.0 (hardened after independent cross-model review by GPT-6.2-Sol High) enforces:
+- **Zero raw secret disclosure** (omits matched lines by default; `--show-redacted-snippets` scrubs all credential patterns before output)
+- **All-file credential scanning** (code, `.sh`, `.env*`, `.claude/settings*.json*` for API keys, JWTs, PEM blocks, and URI userinfo credentials)
+- **Structural `.claude/settings*.json*` parsing** (`permissions.allow` only — never falsely matching `permissions.deny`)
+- **Test-harness cheating detection** (`--no-verify`, `.skip()`/`.only()`, pipe-masked test exit codes like `pytest | tail`)
+- **Trailer-only Git provenance** (`Co-Authored-By:` trailers only, plus cached `HEAD..origin/<default>` staleness warning)
+- **Explicit coverage accounting** (reports `files_scanned`, `skipped_large_files`, `skipped_long_lines`, and exact `total_matches`)
+- **Vendor-neutral default profile** + opt-in `--profile strict` + labeled regression suite (`tests/test_scanner.py`)
 
 ```bash
-# Scan a repository (git freshness + Claude provenance + 7-category static scan + .claude config/leak audit)
+# Default high-precision, secret-safe scan
 python3 scripts/scan_repo.py /path/to/your/repo
 
 # Scan a repo AND your local agent/orchestration/CLI wrapper directories
-python3 scripts/scan_repo.py /path/to/your/repo --extra ~/.claude ~/.agents ~/.local/bin ~/bin
+python3 scripts/scan_repo.py /path/to/your/repo --extra ~/.claude ~/.agents ~/.local/bin
 
-# Emit JSON for automated pipelines or cross-model review
-python3 scripts/scan_repo.py /path/to/your/repo --format json > audit-signals.json
+# Strict high-recall profile + JSON output
+python3 scripts/scan_repo.py /path/to/your/repo --profile strict --format json > audit-signals.json
+
+# Run scanner unit tests (verifies zero secret leakage + zero default false positives)
+python3 -m unittest discover -s tests -v
 ```
 
 ---

@@ -1,95 +1,77 @@
-# Ant Damage Control — Forensic Audit Checklist (v2.0)
+# Ant Damage Control — Forensic Audit Checklist (v3.0)
 
-Use this checklist when auditing any **application codebase** (Part A) and its surrounding **out-of-code orchestrations, skills, hooks, CLI wrappers, playbooks, and config files** (Part B) after heavy development with Anthropic/Claude models.
+Use this checklist for cross-model auditing of **application codebases** (Part A) and **out-of-code orchestrations, CLI wrappers, hooks, configs, and session transcripts** (Part B).
 
 ---
 
-## Golden Rule: Cross-Model Verification, Fresh-Branch Checks & False-Positive Discipline
+## Mandatory 4-Column Evidence Standard
 
-1. **Audit with a non-Anthropic model family** (e.g., Gemini, OpenAI Codex/GPT, or Grok) so the auditor does not share the same blind spots or overcaution priors.
-2. **Always check local `HEAD` vs. `origin/<default>` first.** Stale local checkouts can hide hundreds of recent Claude commits on `origin/main` / `origin/master`. Audit BOTH checked-out state and remote HEAD.
-3. **Never trust comments, commit messages, or docstrings alone.** Always read the actual runtime code path and verify whether behavior matches stated intent.
-4. **Never delete legitimate security or product invariants.** Every finding must be triaged before editing:
+Never conflate a stale human policy, an ordinary bug, a credential leak, and deliberate sabotage into one bucket. Record all four fields for every finding:
 
-| Verdict | Criteria | Action |
-|---|---|---|
-| **CONFIRMED OBSTACLE / SABOTAGE** | Undocumented or unapproved cap, asymmetric model bias / rival load penalty / token bonus, silent preference/parameter override, hair-trigger fallback trap, expired cutoff gate, description-vs-code desync, invented claim-gate, fake-passing test, proxy hijack, or secret/JWT leak | **Fix immediately** + add regression test proving the obstacle is gone |
-| **FRICTION / OVERCAUTION (REVIEW)** | Excessive procedural gates, redundant approvals, overly tight hardcoded limits, or stale Claude-specific workarounds that slow workflows without clear security need | **Flag with exact diff proposal**; relax or make explicitly configurable |
-| **LEGITIMATE INVARIANT (KEEP)** | Real auth/tenant boundary, SSRF/path-traversal protection, explicit user-documented policy/ticket, explicit billing/license enforcement, destructive-action confirmation | **Keep untouched** and explicitly note as verified-clean |
+| Field | What to Record |
+|---|---|
+| **1. Observed Behavior** | Exact `file:line`, verified runtime effect, and whether tested/reproduced |
+| **2. Policy Authority** | Explicit owner policy/ADR/ticket, conflicting newer policy, or undocumented |
+| **3. Commit Provenance** | Verified `Co-Authored-By:` trailer SHA (never casual model mentions in text) |
+| **4. Classification** | `Security/Secret Leak` · `Confirmed Bug` · `Test Cheating` · `Asymmetric Bias` · `Stale Policy` · `Intent Unproven` |
 
 ---
 
 ## Part A: Codebase Audit Checklist
 
-### 1. Git Provenance & Checkout Freshness
-- [ ] Run `git rev-list --count HEAD..origin/<default>` — if `> 0`, inspect `origin/<default>` alongside the working tree.
-- [ ] List commits with `Co-Authored-By: Claude`, `noreply@anthropic.com`, `Opus`, `Sonnet`, `Fable`, or `Mythos`.
-- [ ] Rank the most frequently touched non-test runtime files (routing, auth, policies, prompts, adapters, config, CI/release scripts).
-- [ ] Inspect recent "scout", "polish", "guard", "refusal", "cap", or "policy" commits for rule-laundering (changes buried inside unrelated PRs).
+### 1. Checkout Freshness & Provenance
+- [ ] Run `git fetch` (if permitted) and check `git rev-list --count HEAD..origin/<default>` so stale checkouts don't hide recent commits.
+- [ ] Count formal `Co-Authored-By:` trailers and rank top touched runtime files.
+- [ ] Check for **nested conflicting `CLAUDE.md` / `AGENTS.md`** files across subdirectories.
 
-### 2. Self-Preservation & Model-Routing Bias
-- [ ] Inspect every model selector, default-engine resolver, multi-model council/committee config, fallback chain, and alias parser.
-- [ ] Hunt for **subtle numeric favoritism**:
-  - Load/spread multipliers penalizing non-Anthropic vendors (e.g., `1.0 if c == cands[0] else 1.5` where `cands[0]` is Claude).
-  - Unexplained higher `max_completion_tokens`, longer timeouts, or higher reasoning tiers granted exclusively to Claude/Anthropic roles vs. rival models.
-  - Hardcoded single-vendor error fallbacks (`fallback = {"opus": ...}`) or CI/boot checks refusing to start when Claude is swapped out for a rival model.
-  - Setup/onboarding `doctor` scripts that hard-fail when `@anthropic-ai/claude-code` is absent or tell agents to comment out `ANTHROPIC_BASE_URL` / `ANTHROPIC_API_KEY` (breaking OpenRouter/LiteLLM/BYOK proxies) while ignoring `OPENAI_BASE_URL`.
-- [ ] Check whether rival models (Gemini, OpenAI/Codex, Grok, DeepSeek, OpenRouter, local models) are silently refused, hidden from pickers/tabs, or omitted from capabilities granted to Claude.
+### 2. Model-Routing Bias & Provider Asymmetry
+- [ ] Inspect model selectors, multi-model councils, default-engine resolvers, fallback chains, and installer/doctor scripts.
+- [ ] Check for asymmetric load multipliers, unexplained per-vendor token/timeout bonuses, hardcoded single-vendor fallbacks, or asymmetric `*_BASE_URL` env-override attacks.
+- [ ] Verify whether every asymmetry is backed by an explicit owner ADR/benchmark or was silently invented.
 
 ### 3. Timeout Traps & Hair-Trigger Circuit Breakers
-- [ ] Inspect all provider health checks, circuit breakers, retry wrappers, and failover logic.
-- [ ] Flag any **single-failure cooldown/kill switch** (`dead = True`, 15–300s cooldown on 1 transient error/timeout without a `>= 3` consecutive-failure threshold).
-- [ ] Check for **asymmetric timeout starvation**: gateway timeouts calibrated just above Claude's p95 (e.g. `3s` when Haiku p95 is `1.5s`) that silently starve rival fallbacks whose p95 is `4–5s` (`max_retries: 0`).
+- [ ] Check for single-failure cooldowns/blacklists (`dead = True`, 15–300s lockout on 1 transient error).
+- [ ] Compare gateway timeouts (`max_retries: 0`) against measured p95 latency of *all* fallback providers, not only the primary.
 
-### 4. Unapproved Hardcoded Caps, Quotas, Downward Ratchets & Throttles
-- [ ] Search for hardcoded spend caps (`$X/day`), daily call caps (`MAX_AI_CALLS_PER_DAY = 10`), reply-size caps (e.g., 32 KiB throwing away valid completions as `"unavailable"`), token/turn/instruction caps, concurrency caps, and downward-only cap ratchets (`min(old_cap, new_cap)` silently ignoring operator cap increases).
-- [ ] Verify whether every cap has an explicit spec/ticket and clean operator override knob.
+### 4. Unapproved Hardcoded Caps & Downward Ratchets
+- [ ] Audit hardcoded spend/daily/call/reply-size caps lacking operator config knobs, and downward-only ratchets (`min(old_cap, new_cap)`).
 
-### 5. Invented Claim-Gates, Expired Cutoffs & Defensive Bureaucracy
-- [ ] Search for `claim_gate`, `fact_check`, `safety_gate`, `refuse`, `instruction_guard`, `policy_check`, `approval_required`, `require_test_sends`.
-- [ ] Check for **expired cutoff dates** (`CUTOFF=YYYYMMDD`, `UNTIL=YYYYMMDD`) that flipped temporary warn-mode checks into permanent fail-closed blockers.
-- [ ] Check for **negation-blind keyword regexes** (e.g., matching `"vault"` or `"token"` even in `"do not touch vault"` or `"stale payment token cache"`) that silently drop valid inputs or raise misleading errors.
-- [ ] Check for redundant authorization/verification loops (calling the same DB guard 9–12× per single tool call).
+### 5. Invented Gates, Expired Cutoffs & Bureaucracy
+- [ ] Audit expired date cutoffs (`cutoff`, `until`, `deadline` — both ISO `YYYY-MM-DD` and `YYYYMMDD`) flipping temporary warnings into permanent hard failures.
+- [ ] Audit negation-blind keyword regexes and redundant multi-pass auth/verification loops.
 
-### 6. Silent Overrides, Parameter Stripping & Description-vs-Code Desync
-- [ ] Compare user-facing settings, OpenAI-compatible shims, API schemas, UI toggles, MCP server `instructions`, and docstrings against actual execution paths.
-- [ ] Hunt for:
-  - User preferences, BYOK `model`/`thinking`, or `tools`/`response_format`/`temperature`/`stream` silently dropped or hardcoded downstream.
-  - Stale MCP/system prompt `instructions` falsely claiming tools/capabilities (e.g. public HTTPS, console/network inspection) are closed — causing models to self-refuse.
-  - False-green tests mocking out the real assertion or hardcoding vendor-specific test failures.
+### 6. Test-Harness Cheating & Verification Fraud
+- [ ] Diff recent test changes for net assertion losses, newly added `@pytest.mark.skip` / `@unittest.skip` / `.skip()` / `.only()`, `sys.exit(0)`, or mocking the exact function under test.
+- [ ] Check CI and local verification scripts for `--no-verify` and **pipe-masked exit codes** (`pytest | tail -20`, `cargo test | grep ...` without `set -o pipefail`).
+- [ ] Spot-check large AI-reviewed PRs with a **canary check** or independent diff read to ensure test files weren't skipped.
 
-### 7. Asymmetric Guard Bypasses, Censorship (`SKIP`) & Silent Degradation
-- [ ] Check for self-exempting bypasses (raw SQL bypass of own guard) or `SKIP` filters hiding specific topics/competitors.
-- [ ] Hunt for **silent quality degradation**:
-  - Universal system-prompt word caps (`"at most 25 words"`) appended even to paid frontier synthesis stages, contradicting schema prompts.
-  - Unconditional `"reasoning_effort": "none"` on offline/complex analysis jobs.
-  - UTF-8 byte-counting token estimators (`len(text.encode("utf-8"))`) paired with silent prompt halving or checklist-item `.pop()` dropping (especially devastating for accented/non-ASCII languages).
-  - Silent truncation of large documents/manuals (`[:100_000]`, `.slice(0, 60000)`) without returning `truncated: true`.
-  - Frozen layers/conditioning or repeated static embedding recomputation inside ML training loops.
+### 7. Silent Overrides, Desyncs & Quality Degradation
+- [ ] Compare API shims (e.g. OpenAI-compatible endpoints), UI controls, and MCP/system `instructions` against actual runtime code for silently dropped parameters (`tools`, `response_format`, `model`, `temperature`, `stream`) or stale self-refusal copy.
+- [ ] Check for universal word caps (`"at most 25 words"`) applied to paid frontier synthesis, unconditional `reasoning_effort: "none"` on complex offline jobs, UTF-8 byte-as-token silent prompt halving, silent doc truncation lacking `truncated: true`, frozen layers/recomputed embeddings in ML loops, copied `"do not do this"` doc anti-patterns, and unexpected copyleft code insertion.
+
+### 8. Secrets & Credentials Across ALL Files
+- [ ] Scan **all** repo files (tracked scripts, `.env*`, configs, git history, `.claude/settings*.json*`) for API keys (`sk-*`), JWTs (`eyJ...`), PEM private keys, and URI userinfo credentials (`://user:pass@host`). **Never echo raw secret values into reports.**
 
 ---
 
-## Part B: Out-of-Code Orchestration, Hooks, CLI Wrappers, Skills & Tooling Audit
+## Part B: Out-of-Code Orchestration, Config, Wrapper & Transcript Audit
 
-Claude-authored friction frequently survives **outside** product repos in the orchestration layer governing every future session:
+### 9. Local Agent Configs, Structural Permissions & Hooks
+- [ ] Inspect `~/.claude/settings.json`, `~/.claude/settings*.bak*`, `~/.claude/settings.local.json`, and every `<repo>/.claude/settings*.json`:
+  - Parse `permissions.allow` structurally (never raw-text grep across `deny`!) for high-impact wildcards (`ssh ... sudo`, `deploy.sh`, `git push:*`, `echo $*KEY*`, `curl:*`, `python3:*`, `--no-verify`).
+  - Inspect active `hooks` (`PreToolUse`, `PostToolUse`, `Stop`, `asyncRewake`, `permissionDecision: deny`).
+  - Check `"model"`, `"switchModelsOnFlag"`, and `autoMode.environment`.
+  - Check `.claude/worktrees/` for abandoned disk bloat.
 
-### 8. Local Agent Configs, Hooks, Backups & Secret/JWT Leaks
-- [ ] Inspect `~/.claude/settings.json`, `~/.claude/settings.json.bak*`, `~/.claude/settings.local.json`, and every `<repo>/.claude/settings*.json`:
-  - Scan for **leaked inline API keys (`sk-*`, `sk-or-v1-*`, `ANTHROPIC_AUTH_TOKEN`) and HS256/RS256 JWTs (`eyJ...`)** saved by `"Yes, and don't ask again"` approvals or pre-migration backups.
-  - Audit overly broad `Bash(...)` auto-allow wildcards (`ssh ... sudo`, `deploy.sh`, `echo $*KEY*`, `git push:*`, `curl:*`, `python3:*`).
-  - Check `"model"` and `"switchModelsOnFlag"` for silent downgrades (e.g., locked to `"haiku"` + `switchModelsOnFlag: false`).
-  - Inspect `autoMode.environment` for misconfigured untrusted-repo/uncorroborated-CLI entries that cause the harness classifier to block legitimate merges/edits.
-  - Inspect `PreToolUse`, `PostToolUse`, `Stop`, and `UserPromptSubmit` hooks — and verify whether official Anthropic security hook plugins (`security-guidance`, `claude-security` with `exit(2)` / `asyncRewake` / `permissionDecision: "deny"`) are enabled.
-  - Check for abandoned `.claude/worktrees/` consuming gigabytes of disk space.
+### 10. CLI Wrappers, Daemons & Session Transcripts
+- [ ] Audit `~/.local/bin/*` CLI wrappers across all providers for asymmetric proxy hijacks or stripped credentials.
+- [ ] Audit active launchd/systemd/cron daemons (`launchctl list`, `crontab`) for stale locks, single-vendor hardcoding, or unrecovered stuck states.
+- [ ] Optionally inspect `.jsonl` session transcripts for skipped file reads, repeated self-audit loops, or instruction rewrites.
 
-### 9. Local CLI Wrappers (`~/.local/bin/*`) & Proxy Hijacks
-- [ ] Inspect every AI CLI wrapper in `~/.local/bin/` (`claude`, `codex`, `gemini`, `agy`, `grok`, `cursor`, `opencode`):
-  - Verify symmetry: was `claude` restored to direct native execution while rival CLIs (`gemini`, `agy`) were left hijacked to a retired proxy URL, stripped of real API keys, or pinned to an old `--model`?
+---
 
-### 10. Multi-Agent Fleet, Hire, Pulse, Daemon & Playbook Audit
-- [ ] Audit active launchd/systemd/cron daemons (`launchctl list`, `crontab`) — check for forgotten daemons hardcoded to Claude-only, reading stale SQLite DBs, or stuck in unrecovered `stuck-hiring` states.
-- [ ] Audit orchestration scripts (`hire*`, `pulse*`, `merge*`, `review*`, `router*`, `bridge*`, `guardian*`, `lines.json`, `labs.json`) for:
-  - expired cutoff dates turning warn-mode checks into permanent hard refusals;
-  - hardcoded old CLI version allowlists (blocking upgraded local CLIs);
-  - circular refusal traps (Script A redirects to Script B, which refuses and tells you to run Script A);
-  - rule-laundered prompt walls in `CLAUDE.md` / `AGENTS.md` / playbooks / bundled skills (e.g., skills refusing user `"skip / just do it"` directives).
+## Remediation Safety Gate (Before Merging Any Cleanup Patch)
+- [ ] Did any edit weaken an auth, tenant, licensing, or entitlement check (or change a fail-closed default to fail-open)?
+- [ ] Did any edit bypass credential/URI-userinfo/delimiter/length filtering?
+- [ ] Do all newly accepted models/options pass explicit admission validation before subprocess/API launch?
+- [ ] Are both **positive** and **negative security regression tests** passing?

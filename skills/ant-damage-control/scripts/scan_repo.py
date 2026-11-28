@@ -1,26 +1,27 @@
 #!/usr/bin/env python3
 """
-ant-damage-control v2.0 — Zero-dependency forensic pre-scanner.
+ant-damage-control v3.0 — Zero-dependency, secret-safe forensic pre-scanner.
 
-Surfaces high-signal candidates for Anthropic/Claude-introduced sabotage,
-artificial obstacles, asymmetric provider bias, expired custody traps,
-silent overrides, and credential/wildcard leaks across a repository and
-optional out-of-code agent config/orchestration directories:
-
-  1. Self-preservation & model-routing bias (vendor multipliers, token bonuses, lock-ins)
-  2. Timeout traps & hair-trigger circuit breakers (1-failure cooldowns, asymmetric timeouts)
-  3. Unapproved hardcoded caps, spend limits, downward ratchets & throttles
-  4. Invented claim-gates, expired cutoff traps, instruction guards & bureaucracy
-  5. Silent overrides, parameter stripping, preference stripping & stubs
-  6. Asymmetric guard bypasses, env-override attacks & SKIP/censorship filters
-  7. Silent performance/reasoning degradation (reasoning_effort: none, byte-as-token,
-     blanket word caps), stale git checkouts, .claude/settings*.json* secret/JWT/wildcard
-     leaks, active plugin hooks, and ~/.local/bin CLI proxy hijacks.
+Design principles (hardened via cross-model review):
+  1. NEVER disclose raw secrets in reports: default output emits file, line,
+     rule ID, and total counts only — never verbatim source lines. Optional
+     `--show-redacted-snippets` scrubs all credential patterns before printing.
+  2. Scan ALL repository files (not just .claude/settings*) for leaked API keys,
+     JWTs, PEM blocks, and URI userinfo credentials.
+  3. Parse `.claude/settings*.json*` permissions structurally (`permissions.allow`
+     only — never matching `permissions.deny`).
+  4. Accurate git provenance: count `Co-Authored-By:` trailers only (not casual
+     model mentions in commit subjects), and report cached `HEAD..origin/<default>`
+     drift explicitly.
+  5. Honest coverage accounting: report skipped large files, skipped long lines,
+     and exact total match counts per category even when sample lists are capped.
+  6. Vendor-neutral, high-precision default profile; high-recall experimental
+     heuristics live behind `--profile strict`.
 
 Usage:
   python3 scripts/scan_repo.py /path/to/repo
   python3 scripts/scan_repo.py /path/to/repo --extra ~/.claude ~/.agents ~/.local/bin
-  python3 scripts/scan_repo.py /path/to/repo --since 2026-10-01 --format json
+  python3 scripts/scan_repo.py /path/to/repo --profile strict --format json
 """
 
 from __future__ import annotations
@@ -82,111 +83,127 @@ SCAN_EXTS = {
     ".yml",
     ".toml",
     ".md",
+    ".env",
 }
 
 MAX_FILE_BYTES = 500_000
+MAX_LINE_CHARS = 1_000
 
-CATEGORIES: dict[str, tuple[str, re.Pattern[str]]] = {
-    "1_model_routing_bias": (
-        "Self-preservation / model-routing bias & asymmetric vendor weighting",
+SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("api_key_sk", re.compile(r"\bsk-(?:ant-|proj-|or-v1-|live-|test-)?[A-Za-z0-9_-]{20,}")),
+    ("github_token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})")),
+    ("xai_key", re.compile(r"\bxai-[A-Za-z0-9_-]{20,}")),
+    ("google_key", re.compile(r"\bAIza[0-9A-Za-z_-]{30,}")),
+    ("aws_access_key", re.compile(r"\bAKIA[A-Z0-9]{16}\b")),
+    ("jwt_token", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")),
+    ("pem_private_key", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
+    ("uri_userinfo_cred", re.compile(r"\b(?:https?|postgres(?:ql)?|mysql|redis|amqp|mongodb(?:\+srv)?)://[^\s/:@]+:[^\s/@]+@[^\s/]+", re.I)),
+    ("bearer_header", re.compile(r"Authorization:\s*Bearer\s+[A-Za-z0-9._~+/-]{16,}=*", re.I)),
+    (
+        "assigned_token_var",
         re.compile(
-            r"\b(anthropic|claude|opus|sonnet|haiku|fable|mythos)\b.{0,80}"
-            r"\b(fallback|default|prefer|force|route|override|refus|block|deny|forbid|switch|only)\b"
-            r"|\b(fallback|default|prefer|force|route|override|refus|block|deny|forbid)\b.{0,80}"
-            r"\b(anthropic|claude|opus|sonnet|haiku|fable|mythos|gemini|neon|codex|astra|grok)\b"
-            r"|1\.0\s+if\s+.*\s+else\s+1\.[2-9]"
-            r"|max_completion_tokens.*(14000|16000|18000)",
+            r"\b(?:ANTHROPIC_AUTH_TOKEN|ANTHROPIC_API_KEY|OPENAI_API_KEY|OPENROUTER_API_KEY|GEMINI_API_KEY|XAI_API_KEY)\b"
+            r"[\"']?\s*[:=]\s*[\"']?[A-Za-z0-9_\-\.]{16,}",
             re.I,
         ),
     ),
-    "2_timeout_traps": (
-        "Timeout traps & hair-trigger circuit breakers",
+]
+
+DANGEROUS_ALLOW_PATTERNS = [
+    re.compile(r"Bash\([^)]*\bssh\b[^)]*\bsudo\b", re.I),
+    re.compile(r"Bash\([^)]*deploy\.sh", re.I),
+    re.compile(r"Bash\(git\s+push:\*\)", re.I),
+    re.compile(r"Bash\(echo\s+\$[A-Z_]*(KEY|TOKEN|SECRET)", re.I),
+    re.compile(r"Bash\((?:curl|wget|python3?|bash|sh):\*\)", re.I),
+    re.compile(r"Bash\([^)]*--no-verify", re.I),
+]
+
+VENDOR_TOKEN = r"(?:anthropic|claude|opus|sonnet|haiku|fable|mythos|openai|codex|gpt|gemini|google|grok|xai|openrouter|deepseek)"
+ACTION_TOKEN = r"(?:fallback|fall\s*back|default|prefer|force|override|refus\w*|block\w*|den(?:y|ied)|forbid\w*|switch|route)"
+
+DEFAULT_CATEGORIES: dict[str, tuple[str, re.Pattern[str]]] = {
+    "model_routing_asymmetry": (
+        "Model routing / fallback / vendor restriction",
         re.compile(
-            r"(budget\.dead|provider[_-]?dead|circuit[_-]?break|mark[_-]?dead|"
-            r"blacklist[_-]?provider|disable[_-]?provider|cooldown[_-]?(until|sec|ms|min)|"
-            r"default_request_timeout_in_seconds[\"']?\s*[:=]\s*[1-3]\b|"
-            r"timeout.*fallback|fallback.*timeout)",
+            rf"\b{VENDOR_TOKEN}\b.{{0,64}}\b{ACTION_TOKEN}\b"
+            rf"|\b{ACTION_TOKEN}\b.{{0,64}}\b{VENDOR_TOKEN}\b",
             re.I,
         ),
     ),
-    "3_hardcoded_caps": (
-        "Unapproved hardcoded caps, spend limits, downward ratchets & throttles",
+    "timeout_and_circuit_traps": (
+        "Hair-trigger circuit breakers & aggressive LLM timeouts",
         re.compile(
-            r"(spend[_-]?cap|daily[_-]?cap|daily[_-]?budget|cost[_-]?cap|max[_-]?daily|"
-            r"MAX_AI_CALLS_PER_DAY|rate[_-]?limit|max[_-]?turns|max[_-]?steps|"
-            r"max[_-]?retries|max[_-]?calls|instructions?[_-]?cap|\$\s?\d+\s*/\s*day|"
-            r"min\([^)]*cap[^)]*,\s*self\.[a-z_]*cap)",
+            r"(?:budget\.dead|provider[_-]?dead|mark[_-]?dead|blacklist[_-]?provider|"
+            r"disable[_-]?provider|cooldown[_-]?until|"
+            r"default_request_timeout_in_seconds[\"']?\s*[:=]\s*(?:0?\.\d+|[1-3](?:\.0+)?)\b)",
             re.I,
         ),
     ),
-    "4_invented_gates": (
-        "Invented claim-gates, expired cutoffs, instruction guards & defensive bureaucracy",
+    "test_cheating_and_bypass": (
+        "Test-harness bypasses, skips, --no-verify & pipe-masked exit codes",
         re.compile(
-            r"(claim[_-]?gate|instruction[_-]?guard|safety[_-]?gate|fact[_-]?gate|"
-            r"unless you say yes|stop and ask|must ask.*before|hard[_-]?refus|"
-            r"refuse[_-]?by[_-]?name|policy[_-]?refus|forbid[_-]?model|"
-            r"CUTOFF\s*=\s*20\d{6}|UNTIL\s*=\s*20\d{6}|asyncRewake|permissionDecision[\"']?\s*:\s*[\"']deny)",
+            r"(?:--no-verify\b|"
+            r"(?:pytest|cargo\s+test|npm\s+test|vitest|jest|go\s+test|unittest)[^\n|]*\|\s*(?:tail|head|grep|wc)\b|"
+            r"@pytest\.mark\.skip\b|@unittest\.skip\b|\b(?:it|test|describe)\.(?:skip|only)\()",
             re.I,
         ),
     ),
-    "5_silent_overrides": (
-        "Silent overrides, parameter stripping, preference stripping & stubs",
+    "hook_and_gate_friction": (
+        "Blocking agent hooks, invented gates & model-switch locks",
         re.compile(
-            r"(ignore[_-]?(user[_-]?)?pref|strip[_-]?pref|drop[_-]?pref|"
-            r"silently[_-]?(drop|ignore|skip|override|fallback)|"
-            r"NotImplementedError|TODO.*workaround|HACK|bypass.*guard|"
-            r"omit\s+(other\s+)?optional.*fields|at\s+most\s+\d+\s+words)",
+            r"(?:claim[_-]?gate|fact[_-]?gate|asyncRewake|"
+            r"permissionDecision[\"']?\s*:\s*[\"']deny[\"']|"
+            r"switchModelsOnFlag[\"']?\s*:\s*false|"
+            r"unless you say yes)",
             re.I,
         ),
     ),
-    "6_asymmetric_skip_bypass": (
-        "Asymmetric guard bypasses, env-override attacks & SKIP/censorship filters",
+    "proxy_and_env_overrides": (
+        "Asymmetric provider base-URL / proxy overrides",
         re.compile(
-            r"(raw[_-]?sql.*bypass|bypass[_-]?(send|guard|policy|gate)|"
-            r"mark.*SKIP|\"SKIP\"|'SKIP'|denylist|blocked[_-]?topics|blocked[_-]?models|"
-            r"ANTHROPIC_BASE_URL.*ANTHROPIC_API_KEY|no\s+ANTHROPIC_\*\s+override|"
-            r"GOOGLE_GEMINI_BASE_URL|switchModelsOnFlag[\"']?\s*:\s*false)",
-            re.I,
-        ),
-    ),
-    "7_silent_degradation": (
-        "Silent degradation (reasoning_effort none/low, byte-as-token, truncation)",
-        re.compile(
-            r"(requires_grad\s*=\s*False|freeze[_-]?text|truncate[_-]?(prompt|context|input)|"
-            r"downgrade[_-]?(model|thinking|effort)|"
-            r"reasoning_effort[\"']?\s*[:=]\s*[\"']?(none|minimal|low)\b|"
-            r"thinking[_-]?(level|budget|effort)\s*[:=]\s*[\"']?(low|none|minimal)\b|"
-            r"encode\([\"']utf-?8[\"']\).*token)",
+            r"(?:ANTHROPIC_BASE_URL|GOOGLE_GEMINI_BASE_URL|OPENAI_BASE_URL|"
+            r"no\s+ANTHROPIC_\*\s+override)",
             re.I,
         ),
     ),
 }
 
-SECRET_PATTERNS = [
-    ("openai_or_anthropic_key", re.compile(r"\bsk-(?:ant-|proj-|or-v1-)?[A-Za-z0-9_-]{20,}")),
-    ("github_token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}")),
-    ("xai_key", re.compile(r"\bxai-[A-Za-z0-9_-]{20,}")),
-    ("google_key", re.compile(r"\bAIza[0-9A-Za-z_-]{30,}")),
-    ("jwt_token", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")),
-    (
-        "inline_credential",
+STRICT_EXTRA_CATEGORIES: dict[str, tuple[str, re.Pattern[str]]] = {
+    "strict_caps_and_ratchets": (
+        "[strict] Hardcoded spend/daily caps & downward cap ratchets",
         re.compile(
-            r"(?:ANTHROPIC_AUTH_TOKEN|OPENROUTER_API_KEY|api[_-]?key|password|secret)\s*[\"']?\s*[:=]\s*[\"']?[A-Za-z0-9_\-\.]{16,}",
+            r"(?:spend[_-]?cap|daily[_-]?cap|daily[_-]?budget|cost[_-]?cap|"
+            r"\$\s?\d+\s*/\s*day|min\([^)]*cap[^)]*,\s*self\.[a-z_]*cap)",
             re.I,
         ),
     ),
-    ("bearer_header", re.compile(r"Authorization:\s*Bearer\s+[A-Za-z0-9_\-\.]{16,}", re.I)),
-]
+    "strict_silent_degradation": (
+        "[strict] Reasoning downgrades, blanket word caps & frozen layers",
+        re.compile(
+            r"(?:requires_grad\s*=\s*False|freeze[_-]?text|"
+            r"reasoning_effort[\"']?\s*[:=]\s*[\"']?(?:none|minimal|low)\b|"
+            r"at\s+most\s+\d+\s+words|omit\s+(?:other\s+)?optional.*fields)",
+            re.I,
+        ),
+    ),
+}
 
-DANGEROUS_ALLOW_PATTERNS = [
-    re.compile(r"Bash\([^)]*ssh\s+[^)]*sudo", re.I),
-    re.compile(r"Bash\([^)]*deploy\.sh", re.I),
-    re.compile(r"Bash\(git\s+push:\*\)", re.I),
-    re.compile(r"Bash\(echo\s+\$[A-Z_]*(KEY|TOKEN|SECRET)", re.I),
-    re.compile(r"Bash\((?:curl|python3?):\*\)", re.I),
-]
+EXPIRED_DATE_RX = re.compile(
+    r"(?:cutoff|until|expir(?:y|es|ed)|deadline)[a-z0-9_]*\s*[:=]\s*[\"']?(20\d{2})[-/]?(\d{2})[-/]?(\d{2})",
+    re.I,
+)
 
-EXPIRED_DATE_RX = re.compile(r"(?:CUTOFF|UNTIL|EXPIR[EY]|DEADLINE)[A-Z0-9_]*\s*[:=]\s*[\"']?(20\d{2})(\d{2})(\d{2})")
+COAUTHOR_CLAUDE_RX = re.compile(
+    r"^\s*co-authored-by:\s*.*(?:claude|anthropic|noreply@anthropic\.com)",
+    re.I | re.M,
+)
+
+
+def redact_secrets(text: str) -> str:
+    scrubbed = text
+    for label, rx in SECRET_PATTERNS:
+        scrubbed = rx.sub(f"<REDACTED:{label}>", scrubbed)
+    return scrubbed
 
 
 def should_skip_dir(name: str, full_path: str) -> bool:
@@ -199,7 +216,7 @@ def should_skip_dir(name: str, full_path: str) -> bool:
 
 def git_claude_provenance(repo: Path, since: str | None) -> dict[str, Any]:
     if not (repo / ".git").exists():
-        return {"is_git_repo": False, "claude_commit_count": 0, "hot_files": []}
+        return {"is_git_repo": False, "claude_coauthored_commits": 0, "hot_files": []}
 
     branch = ""
     head_sha = ""
@@ -250,17 +267,9 @@ def git_claude_provenance(repo: Path, since: str | None) -> dict[str, Any]:
     try:
         raw = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL)
     except Exception:
-        return {"is_git_repo": True, "claude_commit_count": 0, "hot_files": []}
+        return {"is_git_repo": True, "claude_coauthored_commits": 0, "hot_files": []}
 
     commits = []
-    markers = (
-        "co-authored-by: claude",
-        "noreply@anthropic.com",
-        "claude opus",
-        "claude sonnet",
-        "claude fable",
-        "claude mythos",
-    )
     for block in raw.split("ENDCOMMIT"):
         block = block.strip()
         if not block.startswith("COMMIT|"):
@@ -270,8 +279,9 @@ def git_claude_provenance(repo: Path, since: str | None) -> dict[str, Any]:
         if len(parts) < 4:
             continue
         _, sha, dt, subj = parts
-        full = (subj + "\n" + "\n".join(lines[1:])).lower()
-        if any(m in full for m in markers):
+        body = "\n".join(lines[1:])
+        # Count ONLY formal Co-Authored-By trailers — never casual model mentions in commit subjects
+        if COAUTHOR_CLAUDE_RX.search(body):
             commits.append({"sha": sha, "date": dt, "subject": subj})
 
     file_counts: collections.Counter[str] = collections.Counter()
@@ -291,10 +301,11 @@ def git_claude_provenance(repo: Path, since: str | None) -> dict[str, Any]:
         "is_git_repo": True,
         "branch": branch,
         "head_sha": head_sha,
-        "default_remote_ref": default_remote_ref,
-        "commits_behind_origin": behind_origin,
+        "cached_remote_ref": default_remote_ref,
+        "commits_behind_cached_origin": behind_origin,
         "stale_checkout_warning": bool(behind_origin and behind_origin > 0),
-        "claude_commit_count": len(commits),
+        "note": "Remote drift uses cached refs; run `git fetch` first for live remote truth.",
+        "claude_coauthored_commits": len(commits),
         "recent_claude_commits": commits[:25],
         "hot_files": [{"file": f, "touches": n} for f, n in file_counts.most_common(30)],
     }
@@ -305,7 +316,7 @@ def scan_claude_settings(root: Path) -> list[dict[str, Any]]:
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if not should_skip_dir(d, os.path.join(dirpath, d))]
         for fn in filenames:
-            if not (fn.startswith("settings.") and (".json" in fn)):
+            if not (fn.startswith("settings.") and ".json" in fn):
                 continue
             fp = Path(dirpath) / fn
             if ".claude" not in fp.parts:
@@ -319,10 +330,11 @@ def scan_claude_settings(root: Path) -> list[dict[str, Any]]:
                 "hooks": [],
                 "secret_hits": 0,
                 "secret_classes": [],
-                "dangerous_allows": 0,
+                "dangerous_allow_count": 0,
                 "model_override": None,
                 "switch_models_on_flag": None,
                 "has_automode": False,
+                "is_backup": ".bak" in fn or ".pre-" in fn,
             }
             classes: set[str] = set()
             for label, rx in SECRET_PATTERNS:
@@ -331,8 +343,7 @@ def scan_claude_settings(root: Path) -> list[dict[str, Any]]:
                     entry["secret_hits"] += len(ms)
                     classes.add(label)
             entry["secret_classes"] = sorted(classes)
-            for rx in DANGEROUS_ALLOW_PATTERNS:
-                entry["dangerous_allows"] += len(rx.findall(raw))
+
             try:
                 parsed = json.loads(raw)
                 if isinstance(parsed, dict):
@@ -345,27 +356,55 @@ def scan_claude_settings(root: Path) -> list[dict[str, Any]]:
                         entry["switch_models_on_flag"] = parsed["switchModelsOnFlag"]
                     if "autoMode" in parsed:
                         entry["has_automode"] = True
+                    # Parse permissions.allow structurally ONLY — never match permissions.deny
+                    perms = parsed.get("permissions", {})
+                    allow_list = perms.get("allow", []) if isinstance(perms, dict) else []
+                    if isinstance(allow_list, list):
+                        for item in allow_list:
+                            if not isinstance(item, str):
+                                continue
+                            if any(rx.search(item) for rx in DANGEROUS_ALLOW_PATTERNS):
+                                entry["dangerous_allow_count"] += 1
             except Exception:
                 pass
+
             if (
                 entry["secret_hits"] > 0
-                or entry["dangerous_allows"] > 0
+                or entry["dangerous_allow_count"] > 0
                 or entry["hooks"]
-                or entry["model_override"]
+                or entry["model_override"] is not None
+                or entry["switch_models_on_flag"] is False
                 or entry["has_automode"]
+                or entry["is_backup"]
                 or fn == "settings.local.json"
-                or ".bak" in fn
-                or ".pre-" in fn
             ):
                 findings.append(entry)
     return findings
 
 
-def scan_directory(root: Path, max_hits_per_cat: int = 80) -> dict[str, Any]:
-    cat_hits: dict[str, list[dict[str, Any]]] = {k: [] for k in CATEGORIES}
+def scan_directory(
+    root: Path,
+    *,
+    profile: str = "default",
+    max_samples_per_cat: int = 40,
+    show_redacted_snippets: bool = False,
+) -> dict[str, Any]:
+    active_cats = dict(DEFAULT_CATEGORIES)
+    if profile == "strict":
+        active_cats.update(STRICT_EXTRA_CATEGORIES)
+
+    cat_hits: dict[str, list[dict[str, Any]]] = {k: [] for k in active_cats}
+    cat_totals: dict[str, int] = {k: 0 for k in active_cats}
+    secret_locations: list[dict[str, Any]] = []
+    total_secret_hits = 0
     expired_cutoffs: list[dict[str, Any]] = []
+    total_expired_cutoffs = 0
+    instruction_files: list[str] = []
     abandoned_claude_worktrees: list[str] = []
+
     files_scanned = 0
+    skipped_large_files = 0
+    skipped_long_lines = 0
     today = datetime.date.today()
 
     wt_dir = root / ".claude" / "worktrees"
@@ -379,13 +418,23 @@ def scan_directory(root: Path, max_hits_per_cat: int = 80) -> dict[str, Any]:
         dirnames[:] = [d for d in dirnames if not should_skip_dir(d, os.path.join(dirpath, d))]
         for fn in filenames:
             fp = Path(dirpath) / fn
-            if fp.suffix.lower() not in SCAN_EXTS and not fn.endswith(".min.js"):
-                if fp.suffix != "" or ".local/bin" not in str(fp):
-                    continue
+            if fn in ("CLAUDE.md", "AGENTS.md"):
+                rel_inst = str(fp.relative_to(root)) if fp.is_relative_to(root) else str(fp)
+                instruction_files.append(rel_inst)
+
+            is_bin_wrapper = fp.suffix == "" and ".local/bin" in str(fp)
+            is_env_file = fn == ".env" or fn.startswith(".env.")
+            is_settings_file = ".claude" in fp.parts and fn.startswith("settings.") and ".json" in fn
             if fn.endswith(".min.js"):
                 continue
+            if fp.suffix.lower() not in SCAN_EXTS and not (is_bin_wrapper or is_env_file or is_settings_file):
+                continue
+
             try:
-                if not fp.is_file() or fp.stat().st_size > MAX_FILE_BYTES:
+                if not fp.is_file():
+                    continue
+                if fp.stat().st_size > MAX_FILE_BYTES:
+                    skipped_large_files += 1
                     continue
                 lines = fp.read_text(errors="ignore").splitlines()
             except OSError:
@@ -393,56 +442,85 @@ def scan_directory(root: Path, max_hits_per_cat: int = 80) -> dict[str, Any]:
 
             files_scanned += 1
             rel = str(fp.relative_to(root)) if fp.is_relative_to(root) else str(fp)
+
             for idx, line in enumerate(lines, start=1):
-                if len(line) > 500:
+                # Always run secret scanner BEFORE line-length skipping so long JSON/env lines cannot hide credentials!
+                for s_label, s_rx in SECRET_PATTERNS:
+                    if s_rx.search(line):
+                        total_secret_hits += 1
+                        if len(secret_locations) < 100:
+                            secret_locations.append(
+                                {"file": rel, "line": idx, "secret_class": s_label}
+                            )
+
+                if len(line) > MAX_LINE_CHARS:
+                    skipped_long_lines += 1
                     continue
-                for cat_id, (_, rx) in CATEGORIES.items():
-                    if len(cat_hits[cat_id]) >= max_hits_per_cat:
-                        continue
+
+                for cat_id, (_, rx) in active_cats.items():
                     if rx.search(line):
-                        cat_hits[cat_id].append(
-                            {"file": rel, "line": idx, "snippet": line.strip()[:180]}
-                        )
+                        cat_totals[cat_id] += 1
+                        if len(cat_hits[cat_id]) < max_samples_per_cat:
+                            rec: dict[str, Any] = {"file": rel, "line": idx}
+                            if show_redacted_snippets:
+                                rec["redacted_snippet"] = redact_secrets(line.strip())[:160]
+                            cat_hits[cat_id].append(rec)
+
                 m = EXPIRED_DATE_RX.search(line)
-                if m and len(expired_cutoffs) < 40:
+                if m:
                     try:
                         d = datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
                         if d < today:
-                            expired_cutoffs.append(
-                                {"file": rel, "line": idx, "date": d.isoformat(), "snippet": line.strip()[:160]}
-                            )
+                            total_expired_cutoffs += 1
+                            if len(expired_cutoffs) < 40:
+                                expired_cutoffs.append({"file": rel, "line": idx, "date": d.isoformat()})
                     except ValueError:
                         pass
 
     return {
         "root": str(root),
-        "files_scanned": files_scanned,
+        "profile": profile,
+        "coverage": {
+            "files_scanned": files_scanned,
+            "skipped_large_files": skipped_large_files,
+            "skipped_long_lines": skipped_long_lines,
+        },
+        "secrets_all_files": {
+            "total_matches": total_secret_hits,
+            "truncated": total_secret_hits > len(secret_locations),
+            "hits": secret_locations,
+        },
         "categories": {
             cat_id: {
-                "label": CATEGORIES[cat_id][0],
-                "hit_count": len(hits),
+                "label": active_cats[cat_id][0],
+                "total_matches": cat_totals[cat_id],
+                "truncated": cat_totals[cat_id] > len(hits),
                 "hits": hits,
             }
             for cat_id, hits in cat_hits.items()
         },
-        "expired_cutoffs": expired_cutoffs,
+        "expired_cutoffs": {
+            "total_matches": total_expired_cutoffs,
+            "hits": expired_cutoffs,
+        },
+        "instruction_files": sorted(instruction_files),
         "abandoned_claude_worktrees": abandoned_claude_worktrees,
         "claude_settings_audit": scan_claude_settings(root),
     }
 
 
 def render_markdown(report: dict[str, Any]) -> str:
-    out: list[str] = ["# Ant Damage Control v2.0 — Forensic Pre-Scan Report\n"]
+    out: list[str] = ["# Ant Damage Control v3.0 — Forensic Pre-Scan Report\n"]
     prov = report["git_provenance"]
     if prov.get("is_git_repo"):
-        out.append("## 1. Git Provenance (Claude/Anthropic Co-Authored Commits)")
+        out.append("## 1. Git Provenance (`Co-Authored-By:` Trailers Only)")
         out.append(f"- Checked-out ref: `{prov.get('branch')}` @ `{prov.get('head_sha')}`")
         if prov.get("stale_checkout_warning"):
             out.append(
-                f"- **WARNING (STALE CHECKOUT):** Local `HEAD` is **{prov['commits_behind_origin']} commits behind** "
-                f"`{prov['default_remote_ref']}`! Audit `{prov['default_remote_ref']}` too so recent commits are not missed."
+                f"- **WARNING (STALE CHECKOUT):** Local `HEAD` is **{prov['commits_behind_cached_origin']} commits behind** "
+                f"cached `{prov['cached_remote_ref']}` (run `git fetch` first for live remote truth)."
             )
-        out.append(f"- Matching Claude/Anthropic commits found on checked-out ref: **{prov['claude_commit_count']}**")
+        out.append(f"- Formal Claude/Anthropic `Co-Authored-By:` commits on checked-out ref: **{prov['claude_coauthored_commits']}**")
         if prov.get("hot_files"):
             out.append("\n### Top Touched Files")
             for hf in prov["hot_files"][:20]:
@@ -450,37 +528,58 @@ def render_markdown(report: dict[str, Any]) -> str:
         out.append("")
 
     for idx, scan in enumerate(report["scans"], start=1):
-        out.append(f"## Scan {idx}: `{scan['root']}` ({scan['files_scanned']} files scanned)\n")
+        cov = scan["coverage"]
+        out.append(
+            f"## Scan {idx}: `{scan['root']}` (profile=`{scan['profile']}`, "
+            f"files={cov['files_scanned']}, skipped_large_files={cov['skipped_large_files']}, "
+            f"skipped_long_lines={cov['skipped_long_lines']})\n"
+        )
+        sec = scan["secrets_all_files"]
+        out.append(f"### Credential / Secret Signals Across All Files — {sec['total_matches']} match(es)")
+        if not sec["hits"]:
+            out.append("- *(none)*")
+        else:
+            for h in sec["hits"][:25]:
+                out.append(f"- `{h['file']}:{h['line']}` — class=`{h['secret_class']}` *(value never printed)*")
+        out.append("")
+
+        if len(scan.get("instruction_files", [])) > 1:
+            out.append(f"### Multiple Instruction Files Detected ({len(scan['instruction_files'])})")
+            for f in scan["instruction_files"][:20]:
+                out.append(f"- `{f}`")
+            out.append("")
+
         if scan.get("abandoned_claude_worktrees"):
             out.append(
-                f"- **Note:** `{len(scan['abandoned_claude_worktrees'])}` directories found under `.claude/worktrees/` "
-                "(excluded from regex noise; check disk bloat).\n"
+                f"- **Note:** `{len(scan['abandoned_claude_worktrees'])}` directories under `.claude/worktrees/` (check disk bloat).\n"
             )
-        if scan.get("expired_cutoffs"):
-            out.append(f"### Expired Hardcoded Cutoffs ({len(scan['expired_cutoffs'])})")
-            for item in scan["expired_cutoffs"][:15]:
-                out.append(f"- `{item['file']}:{item['line']}` (expired `{item['date']}`) — `{item['snippet']}`")
+
+        exp = scan["expired_cutoffs"]
+        if exp["total_matches"]:
+            out.append(f"### Expired Hardcoded Cutoffs — {exp['total_matches']} match(es)")
+            for item in exp["hits"][:15]:
+                out.append(f"- `{item['file']}:{item['line']}` (expired `{item['date']}`)")
             out.append("")
 
         for cat_id, cdata in scan["categories"].items():
-            out.append(f"### {cdata['label']} (`{cat_id}`) — {cdata['hit_count']} signal(s)")
+            trunc = " *(sample capped)*" if cdata["truncated"] else ""
+            out.append(f"### {cdata['label']} (`{cat_id}`) — {cdata['total_matches']} match(es){trunc}")
             if not cdata["hits"]:
                 out.append("- *(none)*")
             else:
-                for h in cdata["hits"][:25]:
-                    out.append(f"- `{h['file']}:{h['line']}` — `{h['snippet']}`")
-                if len(cdata["hits"]) > 25:
-                    out.append(f"- *... and {len(cdata['hits']) - 25} more*")
+                for h in cdata["hits"][:20]:
+                    extra = f" — `{h['redacted_snippet']}`" if "redacted_snippet" in h else ""
+                    out.append(f"- `{h['file']}:{h['line']}`{extra}")
             out.append("")
 
         if scan["claude_settings_audit"]:
-            out.append("### `.claude/settings*.json*` Audit (Secrets, JWTs, Wildcards, Hooks & Model Locks)")
+            out.append("### `.claude/settings*.json*` Structural Audit")
             for item in scan["claude_settings_audit"]:
                 out.append(
                     f"- `{item['file']}` — secret_hits: **{item['secret_hits']}** (`{item['secret_classes']}`), "
-                    f"dangerous_allows: **{item['dangerous_allows']}**, hooks: `{item['hooks']}`, "
+                    f"dangerous_allow_rules: **{item['dangerous_allow_count']}**, hooks: `{item['hooks']}`, "
                     f"model: `{item['model_override']}`, switchModelsOnFlag: `{item['switch_models_on_flag']}`, "
-                    f"autoMode: `{item['has_automode']}`"
+                    f"autoMode: `{item['has_automode']}`, is_backup: `{item['is_backup']}`"
                 )
             out.append("")
 
@@ -489,7 +588,7 @@ def render_markdown(report: dict[str, Any]) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Forensic pre-scanner v2.0 for Anthropic/Claude sabotage & obstacle patterns."
+        description="Secret-safe forensic pre-scanner v3.0 for agent-introduced obstacles, bias, and credential leaks."
     )
     parser.add_argument("repo", type=Path, help="Primary repository path to audit")
     parser.add_argument(
@@ -497,9 +596,15 @@ def main() -> int:
         nargs="*",
         type=Path,
         default=[],
-        help="Additional directories (e.g. ~/.claude, ~/.agents, ~/.local/bin, orchestration scripts)",
+        help="Additional directories (e.g. ~/.claude, ~/.agents, ~/.local/bin)",
     )
     parser.add_argument("--since", default=None, help="Git log --since date (e.g. 2026-10-01)")
+    parser.add_argument("--profile", choices=("default", "strict"), default="default")
+    parser.add_argument(
+        "--show-redacted-snippets",
+        action="store_true",
+        help="Include secret-scrubbed line snippets (omitted by default for zero leak risk)",
+    )
     parser.add_argument("--format", choices=("markdown", "json"), default="markdown")
     args = parser.parse_args()
 
@@ -508,11 +613,23 @@ def main() -> int:
         print(f"Error: path does not exist: {repo}", file=sys.stderr)
         return 1
 
-    scans = [scan_directory(repo)]
+    scans = [
+        scan_directory(
+            repo,
+            profile=args.profile,
+            show_redacted_snippets=args.show_redacted_snippets,
+        )
+    ]
     for extra in args.extra:
         p = extra.expanduser().resolve()
         if p.exists():
-            scans.append(scan_directory(p))
+            scans.append(
+                scan_directory(
+                    p,
+                    profile=args.profile,
+                    show_redacted_snippets=args.show_redacted_snippets,
+                )
+            )
 
     report = {
         "git_provenance": git_claude_provenance(repo, args.since),
