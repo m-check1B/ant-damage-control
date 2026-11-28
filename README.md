@@ -43,16 +43,16 @@ Then invoke the skill from a **non-Anthropic** coding agent:
 
 ---
 
-## Quick Start: Run the Forensic Scanner
+## Quick Start: Run the Forensic Scanner (v2.0)
 
-No external dependencies required (Python 3.9+ stdlib only):
+No external dependencies required (Python 3.9+ stdlib only). v2.0 adds **stale-checkout detection** (`HEAD` vs `origin/<default>`), **JWT (`eyJ...`) & backup-file secret leak scanning**, **dangerous `.claude/settings.local.json` Bash wildcard detection**, **expired cutoff-date detection**, **asymmetric vendor multiplier/timeout checks**, and **`.claude/worktrees/` bloat reporting**:
 
 ```bash
-# Scan a repository (git Claude provenance + 7-category static scan + .claude config/leak audit)
+# Scan a repository (git freshness + Claude provenance + 7-category static scan + .claude config/leak audit)
 python3 scripts/scan_repo.py /path/to/your/repo
 
-# Scan a repo AND your local agent/orchestration directories
-python3 scripts/scan_repo.py /path/to/your/repo --extra ~/.claude ~/.agents ~/bin
+# Scan a repo AND your local agent/orchestration/CLI wrapper directories
+python3 scripts/scan_repo.py /path/to/your/repo --extra ~/.claude ~/.agents ~/.local/bin ~/bin
 
 # Emit JSON for automated pipelines or cross-model review
 python3 scripts/scan_repo.py /path/to/your/repo --format json > audit-signals.json
