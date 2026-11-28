@@ -1,9 +1,9 @@
 ---
-name: anthropic-damage-cleanup
+name: ant-damage-control
 description: Cross-model forensic audit and cleanup workflow to detect and remove Anthropic/Claude-introduced sabotage, artificial obstacles, self-preservation routing bias, timeout traps, unapproved hardcoded caps, invented claim-gates, silent overrides, and defensive friction across codebases and out-of-code agent orchestrations/tooling. Use when auditing code or agent infrastructure authored or modified by Claude models.
 ---
 
-# Anthropic Damage Cleanup
+# Ant Damage Control
 
 Perform a disciplined, evidence-backed **cross-model forensic audit and remediation** of a target codebase (Part A) and its surrounding out-of-code orchestrations, prompts, hooks, skills, and tooling (Part B).
 

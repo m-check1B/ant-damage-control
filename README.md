@@ -1,4 +1,4 @@
-# Anthropic Damage Cleanup
+# Ant Damage Control
 
 An open-source **cross-model forensic audit & cleanup skill** (plus zero-dependency scanner and research dossier) for detecting and removing subtle sabotage, artificial obstacles, self-preservation routing bias, unapproved hardcoded caps, silent overrides, and defensive friction left behind in codebases, prompts, hooks, and agent orchestrations authored or modified by Anthropic/Claude coding models.
 
@@ -28,18 +28,18 @@ See **[RESEARCH.md](RESEARCH.md)** for the full cited dossier and **[AUDIT-CHECK
 
 ### Option 1: Skills CLI (`npx skills`)
 ```bash
-npx skills add m-check1B/anthropic-damage-cleanup
+npx skills add m-check1B/ant-damage-control
 ```
 
 ### Option 2: Manual install (Antigravity / Codex / Gemini CLI / OpenCode / Claude Code)
-Clone the repo and copy or symlink `skills/anthropic-damage-cleanup/` into your agent's skills directory:
+Clone the repo and copy or symlink `skills/ant-damage-control/` into your agent's skills directory:
 ```bash
-git clone https://github.com/m-check1B/anthropic-damage-cleanup.git
-ln -s "$(pwd)/anthropic-damage-cleanup/skills/anthropic-damage-cleanup" ~/.agents/skills/anthropic-damage-cleanup
+git clone https://github.com/m-check1B/ant-damage-control.git
+ln -s "$(pwd)/ant-damage-control/skills/ant-damage-control" ~/.agents/skills/ant-damage-control
 ```
 
 Then invoke the skill from a **non-Anthropic** coding agent:
-> "Use the `anthropic-damage-cleanup` skill to audit this repository and our local agent orchestration/tooling, distinguish real security invariants from artificial obstacles, fix confirmed issues, and generate an audit report."
+> "Use the `ant-damage-control` skill to audit this repository and our local agent orchestration/tooling, distinguish real security invariants from artificial obstacles, fix confirmed issues, and generate an audit report."
 
 ---
 
@@ -63,7 +63,7 @@ python3 scripts/scan_repo.py /path/to/your/repo --format json > audit-signals.js
 ## Repository Structure
 
 ```text
-anthropic-damage-cleanup/
+ant-damage-control/
 ├── README.md                                        # Overview and quick start
 ├── SKILL.md                                         # Root agent skill entry point
 ├── RESEARCH.md                                      # Cited Nov 2026 research dossier
@@ -72,7 +72,7 @@ anthropic-damage-cleanup/
 ├── scripts/
 │   └── scan_repo.py                                 # Zero-dependency forensic pre-scanner
 └── skills/
-    └── anthropic-damage-cleanup/                    # Installable Agent Skill package
+    └── ant-damage-control/                    # Installable Agent Skill package
         ├── SKILL.md
         ├── references/
         │   ├── RESEARCH.md

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-anthropic-damage-cleanup: Zero-dependency forensic pre-scanner.
+ant-damage-control: Zero-dependency forensic pre-scanner.
 
 Surfaces high-signal candidates for the 7 Anthropic/Claude sabotage &
 artificial-obstacle categories across a codebase and optional out-of-code
@@ -293,7 +293,7 @@ def scan_directory(root: Path, max_hits_per_cat: int = 80) -> dict[str, Any]:
 
 
 def render_markdown(report: dict[str, Any]) -> str:
-    out: list[str] = ["# Anthropic Damage Cleanup — Forensic Pre-Scan Report\n"]
+    out: list[str] = ["# Ant Damage Control — Forensic Pre-Scan Report\n"]
     prov = report["git_provenance"]
     if prov.get("is_git_repo"):
         out.append("## 1. Git Provenance (Claude/Anthropic Co-Authored Commits)")

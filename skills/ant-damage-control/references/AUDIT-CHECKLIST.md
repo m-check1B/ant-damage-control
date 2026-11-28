@@ -1,4 +1,4 @@
-# Anthropic Damage Cleanup — Forensic Audit Checklist
+# Ant Damage Control — Forensic Audit Checklist
 
 Use this checklist when auditing any **application codebase** (Part A) and its surrounding **out-of-code orchestrations, skills, hooks, playbooks, and CLI tooling** (Part B) after heavy development with Anthropic/Claude models.
 
